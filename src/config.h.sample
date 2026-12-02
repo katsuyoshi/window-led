@@ -1,0 +1,22 @@
+// WiFi Configuration
+// Copy this file to config.h and update with your credentials
+// config.h is in .gitignore and will not be committed
+
+#ifndef CONFIG_H
+#define CONFIG_H
+
+// WiFi credentials
+const char* WIFI_SSID = "your_wifi_ssid";
+const char* WIFI_PASSWORD = "your_wifi_password";
+
+// NTP server settings
+const char* NTP_SERVER = "pool.ntp.org";
+const long GMT_OFFSET_SEC = 9 * 3600;  // JST is UTC+9
+const int DAYLIGHT_OFFSET_SEC = 0;
+
+// Location settings for sunrise/sunset calculation
+// Akita, Japan coordinates
+const float LATITUDE = 39.7186;   // Latitude in degrees (positive for North)
+const float LONGITUDE = 140.1024; // Longitude in degrees (positive for East)
+
+#endif

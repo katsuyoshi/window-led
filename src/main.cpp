@@ -1,0 +1,397 @@
+#include <Arduino.h>
+#include <FastLED.h>
+#include <WiFi.h>
+#include <time.h>
+#include "config.h"
+#include "display.h"
+#include "sunrise_sunset.h"
+#include "themes/theme_interface.h"
+#include "themes/christmas/christmas_theme.h"
+#include "themes/newyear/newyear_theme.h"
+
+#define LED_PIN     2
+#define BRIGHTNESS  80
+#define LED_TYPE    WS2812B
+#define COLOR_ORDER GRB
+
+// ---- Test setting ----
+// 1: Always display (skip daytime deep sleep) for checking
+// 0: Normal operation (sleep between sunrise and sunset)
+#define ALWAYS_ON   1
+
+// 1: Panel check mode - show numbers 1-4 from top-left
+//    (1: top-left, 2: top-right, 3: bottom-left, 4: bottom-right)
+// 0: Normal theme animation
+#define PANEL_TEST  0
+
+// Theme selection
+// -1: Automatic by date (Nov 1 - Dec 25: Christmas, Dec 26 - : New Year)
+//  0: Always Christmas
+//  1: Always New Year
+#define FORCE_THEME -1
+
+// ---- Panel layout ----
+// 4 x 8x8 panels in a 2x2 arrangement (size defined in display.h). Positions:
+//   [0: top-left   ] [1: top-right   ]
+//   [2: bottom-left] [3: bottom-right]
+
+// Panel orientation
+// 0: Mounted correctly (LED #0 = top-left of each panel)
+// 1: Mounted upside down (LED #0 = bottom-right of each panel)
+#define PANEL_ROTATE_180 1
+
+// Wiring order of the chain: position (0-3, see above) of the
+// 1st, 2nd, 3rd and 4th panel counted from the microcontroller
+const int PANEL_CHAIN_ORDER[NUM_PANELS] = {3, 2, 1, 0};  // BR -> BL -> TR -> TL
+
+// How an 8x8 (low-res) theme image is shown on the 16x16 display
+// 0: Scale 2x (one big image across all 4 panels)
+// 1: Tile (same 8x8 image on each panel)
+#define DISPLAY_MODE 0
+
+// Virtual 8x8 frame buffer that low-res themes (New Year) draw into.
+// High-res themes (Christmas) draw directly into canvas[] (display.h).
+#define VIRTUAL_W   8
+#define VIRTUAL_H   8
+#define NUM_VIRTUAL (VIRTUAL_W * VIRTUAL_H)
+CRGB leds[NUM_VIRTUAL];
+
+// Physical LED buffer sent to the panels
+CRGB physLeds[NUM_LEDS];
+
+// Convert virtual 8x8 coordinates to index in leds[] (used by themes)
+int XY(int x, int y) {
+  return y * VIRTUAL_W + x;
+}
+
+// Clear the virtual frame buffer (themes call this instead of FastLED.clear())
+void clearMatrix() {
+  fill_solid(leds, NUM_VIRTUAL, CRGB::Black);
+}
+
+// Convert 16x16 physical coordinates to LED index in the chain
+// Each panel: linear row-major (no zigzag), same as the single-panel version
+int physicalXY(int x, int y) {
+  int position = (y / PANEL_SIZE) * PANELS_X + (x / PANEL_SIZE);
+  int panel = 0;  // index in the chain
+  for (int i = 0; i < NUM_PANELS; i++) {
+    if (PANEL_CHAIN_ORDER[i] == position) {
+      panel = i;
+      break;
+    }
+  }
+  int lx = x % PANEL_SIZE;
+  int ly = y % PANEL_SIZE;
+#if PANEL_ROTATE_180
+  // Panels mounted upside down: rotate each panel's image 180 degrees
+  lx = PANEL_SIZE - 1 - lx;
+  ly = PANEL_SIZE - 1 - ly;
+#endif
+  return panel * PANEL_SIZE * PANEL_SIZE + ly * PANEL_SIZE + lx;
+}
+
+// Expand the virtual 8x8 image onto the 16x16 canvas
+void scaleLowResToCanvas() {
+  for (int y = 0; y < MATRIX_H; y++) {
+    for (int x = 0; x < MATRIX_W; x++) {
+#if DISPLAY_MODE == 0
+      int vx = x * VIRTUAL_W / MATRIX_W;
+      int vy = y * VIRTUAL_H / MATRIX_H;
+#else
+      int vx = x % VIRTUAL_W;
+      int vy = y % VIRTUAL_H;
+#endif
+      canvas[y * MATRIX_W + x] = leds[XY(vx, vy)];
+    }
+  }
+}
+
+// Copy the 16x16 canvas to the physical LED chain
+void renderToPanels() {
+  for (int y = 0; y < MATRIX_H; y++) {
+    for (int x = 0; x < MATRIX_W; x++) {
+      physLeds[physicalXY(x, y)] = canvas[y * MATRIX_W + x];
+    }
+  }
+}
+
+// 5x7 font for digits 1-4 (each row: 5 bits, MSB = left)
+const uint8_t DIGIT_FONT[4][7] = {
+  {0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110},  // 1
+  {0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111},  // 2
+  {0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110},  // 3
+  {0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010},  // 4
+};
+
+// Panel check: draw number 1-4 on each panel, numbered from top-left.
+// If wiring settings are correct, the numbers appear upright in order:
+//   1 2
+//   3 4
+// The top-left LED of each panel is also lit (white) as an orientation marker.
+void drawPanelTest() {
+  const CRGB colors[4] = {CRGB::Red, CRGB::Green, CRGB::Blue, CRGB::Yellow};
+  fill_solid(physLeds, NUM_LEDS, CRGB::Black);
+  for (int py = 0; py < PANELS_Y; py++) {
+    for (int px = 0; px < PANELS_X; px++) {
+      int number = py * PANELS_X + px;  // 0-3
+      int ox = px * PANEL_SIZE;
+      int oy = py * PANEL_SIZE;
+      // Digit at offset (2,1) inside the panel
+      for (int row = 0; row < 7; row++) {
+        for (int col = 0; col < 5; col++) {
+          if (DIGIT_FONT[number][row] & (0b10000 >> col)) {
+            physLeds[physicalXY(ox + 2 + col, oy + 1 + row)] = colors[number];
+          }
+        }
+      }
+      // Orientation marker: top-left corner of the panel
+      physLeds[physicalXY(ox, oy)] = CRGB::White;
+    }
+  }
+}
+
+unsigned long animationStep = 0;
+int currentMode = 0;
+unsigned long lastTimeCheck = 0;
+const unsigned long TIME_CHECK_INTERVAL = 60000; // Check time every 1 minute
+unsigned long bootTime = 0;
+const unsigned long SLEEP_GRACE_PERIOD = 5 * 60 * 1000; // 5 minutes after boot
+
+// Theme table - add new themes here
+const Theme themes[] = {
+  {"Christmas", runChristmasAnimation, CHRISTMAS_SCENE_COUNT, true},
+  {"New Year",  runNewYearAnimation,   3,                     false}
+};
+const int themeCount = sizeof(themes) / sizeof(Theme);
+
+// Current theme selection (will be set by NTP time)
+int currentTheme = (FORCE_THEME >= 0) ? FORCE_THEME : 0;  // 0=Christmas, 1=NewYear
+
+// Sunrise/sunset times (in decimal hours)
+float sunriseTime = 7.0;  // Default 7:00 AM
+float sunsetTime = 17.0;  // Default 5:00 PM
+
+void connectWiFi() {
+  Serial.print("Connecting to WiFi");
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+    delay(500);
+    Serial.print(".");
+    attempts++;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nWiFi connected");
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWiFi connection failed");
+  }
+}
+
+void checkAndSleepIfDaytime() {
+#if ALWAYS_ON
+  // Test mode: never sleep
+  return;
+#endif
+
+  // Skip sleep check if within grace period after boot
+  unsigned long timeSinceBoot = millis() - bootTime;
+  if (timeSinceBoot < SLEEP_GRACE_PERIOD) {
+    Serial.print("Within grace period (");
+    Serial.print((SLEEP_GRACE_PERIOD - timeSinceBoot) / 1000);
+    Serial.println(" seconds remaining), skipping sleep check");
+    return;
+  }
+
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo)) {
+    Serial.println("Failed to get current time for sleep check");
+    return;
+  }
+
+  // Recalculate sunrise/sunset for current day (in case date changed)
+  SunriseSunset sunCalc(LATITUDE, LONGITUDE);
+  int year = timeinfo.tm_year + 1900;
+  int month = timeinfo.tm_mon + 1;
+  int day = timeinfo.tm_mday;
+
+  sunriseTime = sunCalc.getSunrise(year, month, day);
+  sunsetTime = sunCalc.getSunset(year, month, day);
+
+  // Current time in decimal hours
+  float currentTime = timeinfo.tm_hour + (timeinfo.tm_min / 60.0);
+
+  Serial.println("--- Time Check ---");
+  Serial.print("Current time: ");
+  Serial.print(timeinfo.tm_hour);
+  Serial.print(":");
+  Serial.print(timeinfo.tm_min);
+  Serial.print(" (");
+  Serial.print(currentTime);
+  Serial.println(" hours)");
+
+  Serial.print("Sunrise: ");
+  Serial.print(sunriseTime);
+  Serial.print(" hours, Sunset: ");
+  Serial.print(sunsetTime);
+  Serial.println(" hours");
+
+  // Check if current time is between sunrise and sunset
+  if (currentTime >= sunriseTime && currentTime < sunsetTime) {
+    // Calculate sleep duration until sunset
+    float hoursUntilSunset = sunsetTime - currentTime;
+    uint64_t sleepMicroseconds = (uint64_t)(hoursUntilSunset * 3600.0 * 1000000.0);
+
+    Serial.print(">>> DAYTIME DETECTED. Sleeping until sunset (");
+    Serial.print(hoursUntilSunset);
+    Serial.println(" hours)");
+
+    // Turn off all LEDs
+    FastLED.clear();
+    FastLED.show();
+
+    // Enter deep sleep
+    esp_sleep_enable_timer_wakeup(sleepMicroseconds);
+    Serial.println("Entering deep sleep...");
+    Serial.flush();
+    esp_deep_sleep_start();
+  } else {
+    Serial.println(">>> Nighttime - display active");
+  }
+}
+
+void syncNTP() {
+  Serial.println("Syncing time with NTP server...");
+  configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
+
+  // Wait for time to be set (up to 10 seconds)
+  struct tm timeinfo;
+  int attempts = 0;
+  while (!getLocalTime(&timeinfo) && attempts < 20) {
+    delay(500);
+    Serial.print(".");
+    attempts++;
+  }
+
+  if (attempts > 0) {
+    Serial.println(); // Add newline after dots
+  }
+
+  if (getLocalTime(&timeinfo)) {
+    Serial.println("NTP sync successful!");
+    Serial.println(&timeinfo, "Current time: %Y-%m-%d %H:%M:%S");
+
+    // Calculate sunrise and sunset times
+    SunriseSunset sunCalc(LATITUDE, LONGITUDE);
+    int year = timeinfo.tm_year + 1900;
+    int month = timeinfo.tm_mon + 1;
+    int day = timeinfo.tm_mday;
+
+    sunriseTime = sunCalc.getSunrise(year, month, day);
+    sunsetTime = sunCalc.getSunset(year, month, day);
+
+    char sunriseStr[6];
+    char sunsetStr[6];
+    sunCalc.timeToString(sunriseTime, sunriseStr, sizeof(sunriseStr));
+    sunCalc.timeToString(sunsetTime, sunsetStr, sizeof(sunsetStr));
+
+    Serial.print("Sunrise: ");
+    Serial.println(sunriseStr);
+    Serial.print("Sunset: ");
+    Serial.println(sunsetStr);
+
+#if FORCE_THEME < 0
+    // Set theme based on date
+    if (month == 11 || (month == 12 && day <= 25)) {
+      currentTheme = 0; // Christmas: Nov 1 - Dec 25
+    } else {
+      currentTheme = 1; // New Year: Dec 26 - and other months
+    }
+
+    Serial.print("Auto-selected theme based on date: ");
+    Serial.println(themes[currentTheme].name);
+#endif
+  } else {
+    Serial.println("Failed to get time from NTP");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(2000);  // Wait for serial monitor to be ready
+
+  bootTime = millis();  // Record boot time
+
+  Serial.println("\n\n========================================");
+  Serial.println("ESP32-C3 WS2812B 16x16 (4x 8x8) Matrix Starting...");
+  Serial.println("========================================");
+#if ALWAYS_ON
+  Serial.println("ALWAYS_ON enabled: daytime sleep disabled");
+#endif
+  Serial.print("Sleep grace period: ");
+  Serial.print(SLEEP_GRACE_PERIOD / 1000);
+  Serial.println(" seconds");
+
+  FastLED.addLeds<LED_TYPE, LED_PIN, COLOR_ORDER>(physLeds, NUM_LEDS);
+  FastLED.setBrightness(BRIGHTNESS);
+
+  Serial.println("LED Matrix initialized");
+
+  // Connect to WiFi and sync time
+  connectWiFi();
+  if (WiFi.status() == WL_CONNECTED) {
+    syncNTP();
+  } else {
+    Serial.println("Using default theme (no WiFi)");
+  }
+
+  Serial.print("Using Theme: ");
+  Serial.println(themes[currentTheme].name);
+
+  // Check if we should sleep (daytime)
+  if (WiFi.status() == WL_CONNECTED) {
+    checkAndSleepIfDaytime();
+  }
+
+}
+
+void loop() {
+#if PANEL_TEST
+  drawPanelTest();
+  FastLED.show();
+  delay(100);
+  return;
+#endif
+
+  // Check time every minute to see if we should sleep
+  if (millis() - lastTimeCheck > TIME_CHECK_INTERVAL) {
+    lastTimeCheck = millis();
+    if (WiFi.status() == WL_CONNECTED) {
+      checkAndSleepIfDaytime();
+    }
+  }
+
+  // Draw one frame of the current scene
+  const Theme& theme = themes[currentTheme];
+  bool sceneDone = theme.runAnimation(currentMode);
+  if (!theme.hiRes) {
+    scaleLowResToCanvas();
+  }
+
+  renderToPanels();
+  FastLED.show();
+  animationStep++;
+
+  // Move to the next scene when the current one has finished
+  if (sceneDone) {
+    currentMode = (currentMode + 1) % theme.modeCount;
+    animationStep = 0;
+    Serial.print("Scene: ");
+    Serial.println(currentMode);
+  }
+
+  delay(50);
+}
