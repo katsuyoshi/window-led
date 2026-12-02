@@ -17,7 +17,7 @@
 // ---- Test setting ----
 // 1: Always display (skip daytime deep sleep) for checking
 // 0: Normal operation (sleep between sunrise and sunset)
-#define ALWAYS_ON   1
+#define ALWAYS_ON   0
 
 // 1: Panel check mode - show numbers 1-4 from top-left
 //    (1: top-left, 2: top-right, 3: bottom-left, 4: bottom-right)
