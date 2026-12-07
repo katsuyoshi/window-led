@@ -191,6 +191,22 @@ void connectWiFi() {
   }
 }
 
+// Turn off all LEDs reliably before deep sleep.
+// On ESP32, FastLED.show() returns before the data has finished sending.
+// Entering deep sleep right away can cut the transmission, leaving the
+// LEDs lit, so send "all off" several times and wait for it to finish.
+void turnOffAllLeds() {
+  fill_solid(physLeds, NUM_LEDS, CRGB::Black);
+  for (int i = 0; i < 3; i++) {
+    FastLED.show();   // also waits for the previous transmission to finish
+    delay(20);        // 256 LEDs take about 8 ms to send
+  }
+  // Keep the data line LOW so no noise reaches the LEDs
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+  delay(5);
+}
+
 void checkAndSleepIfDaytime() {
 #if ALWAYS_ON
   // Test mode: never sleep
@@ -249,9 +265,8 @@ void checkAndSleepIfDaytime() {
     Serial.print(hoursUntilSunset);
     Serial.println(" hours)");
 
-    // Turn off all LEDs
-    FastLED.clear();
-    FastLED.show();
+    // Turn off all LEDs (wait until the data has actually been sent)
+    turnOffAllLeds();
 
     // Enter deep sleep
     esp_sleep_enable_timer_wakeup(sleepMicroseconds);
