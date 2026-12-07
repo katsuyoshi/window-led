@@ -47,6 +47,8 @@ static const int SNOW_TREE     = 8;
 static const int SNOW_MESSAGE  = 6;
 static const int SNOW_SNOWMAN  = 14;
 static const int SNOW_PRESENT  = 5;
+static const int SNOW_BELLS    = 6;
+static const int SNOW_REINDEER = 6;
 
 struct Flake {
   int16_t baseX;     // center of the sway, 1/256 pixel
@@ -561,15 +563,339 @@ static bool scenePresent() {
 }
 
 // ============================================================
+//  Helper: straight line
+// ============================================================
+static void drawLine(int x0, int y0, int x1, int y1, const CRGB& color) {
+  int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+  int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+  int err = dx + dy;
+  while (true) {
+    setPixel(x0, y0, color);
+    if (x0 == x1 && y0 == y1) break;
+    int e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+
+// ============================================================
+//  Scene: Jingle bells
+// ============================================================
+// G = holly leaf, R = ribbon
+static const char BOW[3][9] = {
+  "GGRRRRGG",
+  ".GRRRRG.",
+  "...RR...",
+};
+
+// Y = gold, h = highlight
+static const char BELL[6][7] = {
+  "..YY..",
+  ".hYYY.",
+  ".hYYY.",
+  ".YYYY.",
+  "YYYYYY",
+  "YYYYYY",
+};
+
+static const int BELLS_SCENE_FRAMES = 240;   // 12 s
+
+static CRGB bellPalette(char c, int x, int y) {
+  if (c == 'h') return CRGB(255, 230, 150);
+  return basePalette(c, x, y);
+}
+
+static bool sceneBells() {
+  unsigned long step = animationStep;
+  if (step == 0) {
+    initSnow();
+    clearParticles();
+  }
+
+  clearCanvas();
+  updateAndDrawSnow(SNOW_BELLS, MATRIX_H, 120);
+
+  // Swing: -1 (left), 0, +1 (right). Bells swing in opposite directions.
+  uint8_t phase = sin8(step * 6);
+  int s = (phase > 200) ? 1 : (phase < 55 ? -1 : 0);
+  int leftX = 1 + s;
+  int rightX = 9 - s;
+
+  // Ribbons from the bow to the bells
+  CRGB ribbon = basePalette('R', 0, 0);
+  drawLine(7, 2, leftX + 2, 4, ribbon);
+  drawLine(8, 2, rightX + 3, 4, ribbon);
+  drawSprite(&BOW[0][0], 8, 3, 4, 0, basePalette);
+
+  // Bells and clappers (the clapper lags behind the swing)
+  CRGB clapper(120, 60, 0);
+  drawSprite(&BELL[0][0], 6, 6, leftX, 5, bellPalette);
+  drawSprite(&BELL[0][0], 6, 6, rightX, 5, bellPalette);
+  setPixel(leftX + 2 - s, 11, clapper);
+  setPixel(leftX + 3 - s, 11, clapper);
+  setPixel(rightX + 2 + s, 11, clapper);
+  setPixel(rightX + 3 + s, 11, clapper);
+
+  // "Ding!" sparkles fly out at the end of each swing
+  if (s != 0 && random8() < 90) {
+    CRGB c = random8(2) ? CRGB(255, 200, 60) : CRGB(200, 200, 255);
+    // Left bell swings left when s = -1, right bell swings right at the same time
+    int side = (s < 0) ? -1 : 1;
+    int lx = (side < 0) ? leftX - 1 : leftX + 6;
+    int rx = (side < 0) ? rightX + 6 : rightX - 1;
+    int16_t vy = (int)random8(60) - 40;
+    spawnParticle(lx * 256, (7 + random8(4)) * 256, side * random8(40, 90), vy, 0, random8(8, 14), c);
+    spawnParticle(rx * 256, (7 + random8(4)) * 256, -side * random8(40, 90), vy, 0, random8(8, 14), c);
+  }
+  updateAndDrawParticles();
+
+  return step >= BELLS_SCENE_FRAMES;
+}
+
+// ============================================================
+//  Scene: Candles
+// ============================================================
+static const char HOLLY[3][17] = {
+  ".GG.GRRG.GGRG.GG",
+  "GGGGGRGGGGGGGRGG",
+  "GG.GGGG.GGG.GGGG",
+};
+
+struct CandleState {
+  int8_t x;        // left column (3 pixels wide)
+  int8_t top;      // top row of the wax
+  bool red;        // red or cream wax
+  uint8_t flicker; // current flame strength
+  int8_t sway;     // flame tip offset
+};
+static CandleState candles[3] = {
+  {1, 7, true, 200, 0},
+  {6, 4, false, 200, 0},
+  {11, 8, true, 200, 0},
+};
+
+static const int CANDLES_SCENE_FRAMES = 300;  // 15 s
+
+static bool sceneCandles() {
+  unsigned long step = animationStep;
+  clearCanvas();
+
+  for (int i = 0; i < 3; i++) {
+    CandleState& c = candles[i];
+
+    // Flicker: random walk of the flame strength, occasional sway
+    int f = c.flicker + (int)random8(61) - 30;
+    c.flicker = constrain(f, 120, 255);
+    if (random8() < 25) c.sway = (int)random8(3) - 1;
+
+    int cx = c.x + 1;  // flame column
+
+    // Warm glow around the flame
+    for (int dy = -3; dy <= 3; dy++) {
+      for (int dx = -3; dx <= 3; dx++) {
+        int d2 = dx * dx + dy * dy;
+        if (d2 == 0 || d2 > 9) continue;
+        uint8_t g = scale8(c.flicker, 40 - d2 * 4);
+        addPixel(cx + dx, c.top - 2 + dy, CRGB(g, g * 2 / 5, 0));
+      }
+    }
+
+    // Wax body (left column slightly brighter as a highlight)
+    for (int y = c.top; y <= 12; y++) {
+      for (int x = c.x; x < c.x + 3; x++) {
+        CRGB wax = c.red ? CRGB(180, 0, 0) : CRGB(170, 150, 110);
+        if (x == c.x) wax = c.red ? CRGB(230, 40, 30) : CRGB(220, 200, 160);
+        setPixel(x, y, wax);
+      }
+    }
+
+    // Flame: bright core, orange middle, flickering tip
+    uint8_t fl = c.flicker;
+    setPixel(cx, c.top - 1, CRGB(fl, scale8(fl, 200), scale8(fl, 80)));  // core
+    setPixel(cx, c.top - 2, CRGB(fl, scale8(fl, 120), 0));                // middle
+    if (fl > 170) setPixel(cx + c.sway, c.top - 3, CRGB(scale8(fl, 200), scale8(fl, 50), 0));  // tip
+  }
+
+  drawSprite(&HOLLY[0][0], 16, 3, 0, 13, basePalette);
+
+  return step >= CANDLES_SCENE_FRAMES;
+}
+
+// ============================================================
+//  Scene: Rudolph the red-nosed reindeer
+// ============================================================
+// A = antler, B = head, l = light fur (ears / muzzle), E = eyes, N = nose
+static const char REINDEER[16][17] = {
+  " A  A      A  A ",
+  " AA A      A AA ",
+  "  AAA      AAA  ",
+  "    A BBBB A    ",
+  "  ll BBBBBB ll  ",
+  "  lllBBBBBBlll  ",
+  "     BBBBBB     ",
+  "    BEBBBBEB    ",
+  "    BBBBBBBB    ",
+  "    BllllllB    ",
+  "    lllNNlll    ",
+  "    llNNNNll    ",
+  "     llNNll     ",
+  "      llll      ",
+  "                ",
+  "                ",
+};
+
+static const int REINDEER_SCENE_FRAMES = 240;  // 12 s
+
+static uint8_t noseGlow = 0;
+
+static CRGB reindeerPalette(char c, int x, int y) {
+  switch (c) {
+    case 'A': return CRGB(150, 90, 30);
+    case 'B': return CRGB(100, 45, 8);
+    case 'l': return CRGB(170, 100, 45);
+    case 'E': return CRGB(220, 220, 220);
+    case 'N': return CRGB(noseGlow, 0, 0);
+    default:  return basePalette(c, x, y);
+  }
+}
+
+static bool sceneReindeer() {
+  unsigned long step = animationStep;
+  if (step == 0) initSnow();
+
+  clearCanvas();
+  updateAndDrawSnow(SNOW_REINDEER, MATRIX_H, 120);
+
+  // Nose pulses, and flashes brightly every 4 seconds
+  int flashT = step % 80;
+  bool flash = flashT < 12;
+  noseGlow = flash ? 255 : beatsin8(40, 110, 220);
+
+  drawSprite(&REINDEER[0][0], 16, 16, 0, 0, reindeerPalette);
+
+  // Glow around the nose while flashing
+  if (flash) {
+    uint8_t g = 255 - flashT * 20;
+    for (int y = 9; y <= 13; y++) {
+      for (int x = 5; x <= 10; x++) {
+        addPixel(x, y, CRGB(scale8(g, 90), 0, 0));
+      }
+    }
+    addPixel(4, 11, CRGB(scale8(g, 60), 0, 0));
+    addPixel(11, 11, CRGB(scale8(g, 60), 0, 0));
+  }
+
+  // Blink every 3 seconds
+  if (step % 60 >= 57) {
+    CRGB head = reindeerPalette('B', 0, 0);
+    setPixel(5, 7, head);
+    setPixel(10, 7, head);
+  }
+
+  return step >= REINDEER_SCENE_FRAMES;
+}
+
+// ============================================================
+//  Scene: Snowflake crystal
+// ============================================================
+static const int CRYSTAL_CX = 7, CRYSTAL_CY = 7;
+static const int CRYSTAL_LEN = 7;
+static const int CRYSTAL_GROW_FRAMES = 56;   // 8 frames per pixel
+static const int CRYSTAL_FADE_START = 200;
+static const int CRYSTAL_SCENE_FRAMES = 240;
+
+// Color of a crystal pixel at distance d from the center
+static CRGB crystalColor(int d, unsigned long step, uint8_t fade) {
+  uint8_t wave = sin8(d * 40 - step * 10);
+  CRGB c = CHSV(150, 140 - scale8(wave, 100), 120 + scale8(wave, 135));
+  c.nscale8_video(fade);
+  return c;
+}
+
+static bool sceneCrystal() {
+  unsigned long step = animationStep;
+  if (step == 0) clearParticles();
+
+  clearCanvas();
+
+  int len = min((int)(step / 8) + 1, CRYSTAL_LEN);
+  uint8_t fade = 255;
+  if (step >= CRYSTAL_FADE_START) {
+    fade = 255 - (step - CRYSTAL_FADE_START) * 255 / (CRYSTAL_SCENE_FRAMES - CRYSTAL_FADE_START);
+  }
+
+  // 8 arms: horizontal, vertical and diagonal
+  static const int8_t dirs[8][2] = {
+    {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1},
+  };
+  setPixel(CRYSTAL_CX, CRYSTAL_CY, crystalColor(0, step, fade));
+  for (int a = 0; a < 8; a++) {
+    int dx = dirs[a][0], dy = dirs[a][1];
+    bool diagonal = dx != 0 && dy != 0;
+    int armLen = diagonal ? len * 5 / 7 : len;  // diagonals look longer, so shorten
+    for (int d = 1; d <= armLen; d++) {
+      int x = CRYSTAL_CX + dx * d, y = CRYSTAL_CY + dy * d;
+      setPixel(x, y, crystalColor(d, step, fade));
+
+      // Small V-shaped branches pointing outward
+      bool branch = diagonal ? (d == 3) : (d == 3 || d == 5);
+      if (branch && d < armLen) {
+        if (diagonal) {
+          setPixel(x + dx, y, crystalColor(d + 1, step, fade));
+          setPixel(x, y + dy, crystalColor(d + 1, step, fade));
+        } else {
+          // perpendicular offsets pointing outward
+          int px = dy, py = dx;
+          setPixel(x + dx + px, y + dy + py, crystalColor(d + 1, step, fade));
+          setPixel(x + dx - px, y + dy - py, crystalColor(d + 1, step, fade));
+        }
+      }
+    }
+  }
+
+  // Sparkles on the finished crystal
+  if (step > CRYSTAL_GROW_FRAMES && step < CRYSTAL_FADE_START && random8() < 80) {
+    int a = random8(8);
+    int d = random8(1, CRYSTAL_LEN + 1);
+    spawnParticle((CRYSTAL_CX + dirs[a][0] * d) * 256, (CRYSTAL_CY + dirs[a][1] * d) * 256,
+                  0, 0, 0, random8(6, 12), CRGB(255, 255, 255));
+  }
+  // Burst into sparkles when it starts to fade
+  if (step == CRYSTAL_FADE_START) {
+    for (int i = 0; i < 40; i++) {
+      int a = random8(8);
+      int d = random8(0, CRYSTAL_LEN + 1);
+      spawnParticle((CRYSTAL_CX + dirs[a][0] * d) * 256, (CRYSTAL_CY + dirs[a][1] * d) * 256,
+                    dirs[a][0] * random8(20, 80), dirs[a][1] * random8(20, 80), 4,
+                    random8(20, 40), CRGB(150, 200, 255));
+    }
+  }
+  updateAndDrawParticles();
+
+  return step >= CRYSTAL_SCENE_FRAMES;
+}
+
+// ============================================================
 //  Theme interface
 // ============================================================
+typedef bool (*SceneFunc)();
+
+// Scene order - add / remove / reorder scenes here
+static const SceneFunc SCENES[] = {
+  sceneTree,
+  sceneMessage,
+  sceneBells,
+  sceneSleigh,
+  sceneCandles,
+  sceneSnowman,
+  sceneReindeer,
+  sceneCrystal,
+  scenePresent,
+};
+static_assert(sizeof(SCENES) / sizeof(SCENES[0]) == CHRISTMAS_SCENE_COUNT,
+              "Update CHRISTMAS_SCENE_COUNT in christmas_theme.h");
+
 bool runChristmasAnimation(int mode) {
-  switch (mode) {
-    case 0: return sceneTree();
-    case 1: return sceneMessage();
-    case 2: return sceneSleigh();
-    case 3: return sceneSnowman();
-    case 4: return scenePresent();
-    default: return true;
-  }
+  if (mode < 0 || mode >= CHRISTMAS_SCENE_COUNT) return true;
+  return SCENES[mode]();
 }

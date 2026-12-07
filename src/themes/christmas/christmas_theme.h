@@ -5,13 +5,17 @@
 
 // Christmas theme (16x16, draws into canvas[])
 //
-// Scenes (in order):
-//   0: Christmas tree grows from the bottom, then twinkles
-//   1: Scrolling "MERRY CHRISTMAS" + days left until Christmas
-//   2: Santa's sleigh flies across the night sky
-//   3: Snowman waving in the falling snow
-//   4: Present box hops and bursts open
-#define CHRISTMAS_SCENE_COUNT 5
+// Scenes (order is defined by SCENES[] in christmas_theme.cpp):
+//   Tree      : grows from the bottom, then twinkles
+//   Message   : scrolling Japanese message + days left until Christmas
+//   Bells     : two jingle bells swing and ring
+//   Sleigh    : Santa's sleigh flies across the night sky
+//   Candles   : three flickering candles with holly
+//   Snowman   : waving in the falling snow
+//   Reindeer  : Rudolph's red nose glows
+//   Crystal   : a snowflake crystal grows, sparkles and bursts
+//   Present   : a present box hops and bursts open
+#define CHRISTMAS_SCENE_COUNT 9
 
 // Theme interface - draw one frame; returns true when the scene is finished
 bool runChristmasAnimation(int mode);
