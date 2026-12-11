@@ -2,6 +2,7 @@
 #include <FastLED.h>
 #include <WiFi.h>
 #include <time.h>
+#include <driver/gpio.h>
 #include "config.h"
 #include "display.h"
 #include "sunrise_sunset.h"
@@ -172,6 +173,9 @@ int scenesSinceWeather = 0;
 unsigned long lastWeatherUpdate = 0;
 const unsigned long TIME_CHECK_INTERVAL = 60000; // Check time every 1 minute
 unsigned long bootTime = 0;
+bool timeSynced = false;          // true once NTP has set the clock
+unsigned long lastSyncRetry = 0;
+const unsigned long SYNC_RETRY_INTERVAL = 5 * 60 * 1000; // retry WiFi/NTP every 5 minutes
 const unsigned long SLEEP_GRACE_PERIOD = 5 * 60 * 1000; // 5 minutes after boot
 
 // Theme table - add new themes here
@@ -222,6 +226,9 @@ void turnOffAllLeds() {
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
   delay(5);
+  // Also keep it LOW during deep sleep (otherwise the pin floats)
+  gpio_hold_en((gpio_num_t)LED_PIN);
+  gpio_deep_sleep_hold_en();
 }
 
 void checkAndSleepIfDaytime() {
@@ -240,8 +247,8 @@ void checkAndSleepIfDaytime() {
   }
 
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo)) {
-    Serial.println("Failed to get current time for sleep check");
+  if (!timeSynced || !getLocalTime(&timeinfo, 100)) {
+    Serial.println("Time is not set yet, skipping sleep check");
     return;
   }
 
@@ -313,6 +320,7 @@ void syncNTP() {
   }
 
   if (getLocalTime(&timeinfo)) {
+    timeSynced = true;
     Serial.println("NTP sync successful!");
     Serial.println(&timeinfo, "Current time: %Y-%m-%d %H:%M:%S");
 
@@ -367,6 +375,10 @@ void setup() {
   Serial.print(SLEEP_GRACE_PERIOD / 1000);
   Serial.println(" seconds");
 
+  // Release the LED pin that was held LOW during deep sleep
+  gpio_hold_dis((gpio_num_t)LED_PIN);
+  gpio_deep_sleep_hold_dis();
+
   FastLED.addLeds<LED_TYPE, LED_PIN, COLOR_ORDER>(physLeds, NUM_LEDS);
   FastLED.setBrightness(BRIGHTNESS);
 
@@ -393,9 +405,7 @@ void setup() {
   Serial.println(themes[currentTheme].name);
 
   // Check if we should sleep (daytime)
-  if (WiFi.status() == WL_CONNECTED) {
-    checkAndSleepIfDaytime();
-  }
+  checkAndSleepIfDaytime();
 
 }
 
@@ -408,10 +418,31 @@ void loop() {
 #endif
 
   // Check time every minute to see if we should sleep
-  if (millis() - lastTimeCheck > TIME_CHECK_INTERVAL) {
+  // (the clock keeps running after NTP sync, so WiFi is not needed here)
+  // Also check right when the grace period ends (not up to 1 minute later)
+  static bool graceEndChecked = false;
+  bool graceJustEnded = !graceEndChecked && millis() - bootTime >= SLEEP_GRACE_PERIOD;
+  if (graceJustEnded || millis() - lastTimeCheck > TIME_CHECK_INTERVAL) {
+    graceEndChecked = graceEndChecked || graceJustEnded;
     lastTimeCheck = millis();
+    Serial.print("WiFi: ");
+    Serial.println(WiFi.status() == WL_CONNECTED ? "connected" : "disconnected");
+    checkAndSleepIfDaytime();
+  }
+
+  // If the clock was never set (WiFi failed at boot), keep retrying
+  if (!timeSynced && millis() - lastSyncRetry > SYNC_RETRY_INTERVAL) {
+    lastSyncRetry = millis();
+    if (WiFi.status() != WL_CONNECTED) {
+      connectWiFi();
+    }
     if (WiFi.status() == WL_CONNECTED) {
-      checkAndSleepIfDaytime();
+      syncNTP();
+#if WEATHER_ENABLED
+      weatherInit(LATITUDE, LONGITUDE);
+      weatherUpdate();
+      lastWeatherUpdate = millis();
+#endif
     }
   }
 
