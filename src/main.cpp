@@ -8,6 +8,7 @@
 #include "themes/theme_interface.h"
 #include "themes/christmas/christmas_theme.h"
 #include "themes/newyear/newyear_theme.h"
+#include "weather/weather.h"
 
 #define LED_PIN     2
 #define BRIGHTNESS  80
@@ -23,6 +24,19 @@
 //    (1: top-left, 2: top-right, 3: bottom-left, 4: bottom-right)
 // 0: Normal theme animation
 #define PANEL_TEST  0
+
+// ---- Weather ----
+// 1: Show the weather scene / 0: Off
+#define WEATHER_ENABLED        1
+// Show the weather after every N theme scenes
+#define WEATHER_EVERY_N_SCENES 3
+// Fetch new weather data every N minutes
+#define WEATHER_UPDATE_MINUTES 30
+// 1: Demo - weather scenes use sample data instead of real data
+#define WEATHER_DEMO           0
+// 1: Weather check mode - show ONLY the weather scene, cycling through all
+//    weather types / freezing levels with sample data. Never sleeps.
+#define WEATHER_TEST           0
 
 // Theme selection
 // -1: Automatic by date (Nov 1 - Dec 25: Christmas, Dec 26 - : New Year)
@@ -153,6 +167,9 @@ void drawPanelTest() {
 unsigned long animationStep = 0;
 int currentMode = 0;
 unsigned long lastTimeCheck = 0;
+bool showingWeather = false;
+int scenesSinceWeather = 0;
+unsigned long lastWeatherUpdate = 0;
 const unsigned long TIME_CHECK_INTERVAL = 60000; // Check time every 1 minute
 unsigned long bootTime = 0;
 const unsigned long SLEEP_GRACE_PERIOD = 5 * 60 * 1000; // 5 minutes after boot
@@ -208,7 +225,7 @@ void turnOffAllLeds() {
 }
 
 void checkAndSleepIfDaytime() {
-#if ALWAYS_ON
+#if ALWAYS_ON || WEATHER_TEST
   // Test mode: never sleep
   return;
 #endif
@@ -355,10 +372,19 @@ void setup() {
 
   Serial.println("LED Matrix initialized");
 
+#if WEATHER_DEMO || WEATHER_TEST
+  weatherSetDemo(true);
+#endif
+
   // Connect to WiFi and sync time
   connectWiFi();
   if (WiFi.status() == WL_CONNECTED) {
     syncNTP();
+#if WEATHER_ENABLED
+    weatherInit(LATITUDE, LONGITUDE);
+    weatherUpdate();
+    lastWeatherUpdate = millis();
+#endif
   } else {
     Serial.println("Using default theme (no WiFi)");
   }
@@ -389,11 +415,30 @@ void loop() {
     }
   }
 
+#if WEATHER_ENABLED
+  // Refresh weather data periodically (takes 1-2 s; the animation pauses briefly)
+  if (WiFi.status() == WL_CONNECTED &&
+      millis() - lastWeatherUpdate > (unsigned long)WEATHER_UPDATE_MINUTES * 60000UL) {
+    lastWeatherUpdate = millis();
+    weatherUpdate();
+  }
+#endif
+
+#if WEATHER_TEST
+  // Weather check mode: only the weather scene, with sample data
+  showingWeather = true;
+#endif
+
   // Draw one frame of the current scene
   const Theme& theme = themes[currentTheme];
-  bool sceneDone = theme.runAnimation(currentMode);
-  if (!theme.hiRes) {
-    scaleLowResToCanvas();
+  bool sceneDone;
+  if (showingWeather) {
+    sceneDone = runWeatherScene();
+  } else {
+    sceneDone = theme.runAnimation(currentMode);
+    if (!theme.hiRes) {
+      scaleLowResToCanvas();
+    }
   }
 
   renderToPanels();
@@ -402,10 +447,21 @@ void loop() {
 
   // Move to the next scene when the current one has finished
   if (sceneDone) {
-    currentMode = (currentMode + 1) % theme.modeCount;
     animationStep = 0;
+    if (showingWeather) {
+      showingWeather = false;
+    } else {
+      currentMode = (currentMode + 1) % theme.modeCount;
+      scenesSinceWeather++;
+#if WEATHER_ENABLED
+      if (scenesSinceWeather >= WEATHER_EVERY_N_SCENES && weatherAvailable()) {
+        showingWeather = true;
+        scenesSinceWeather = 0;
+      }
+#endif
+    }
     Serial.print("Scene: ");
-    Serial.println(currentMode);
+    Serial.println(showingWeather ? "Weather" : String(currentMode).c_str());
   }
 
   delay(50);

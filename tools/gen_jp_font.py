@@ -3,7 +3,7 @@
 
 Only the characters actually used are included, to save flash memory:
   - every non-ASCII character found inside "string literals" in src/**/*.cpp
-  - ASCII digits 0-9, space and ! (for numbers such as the countdown)
+  - ASCII digits 0-9, space, ! - . (for numbers made at runtime, e.g. -3)
 
 Usage (run from the project root after changing any Japanese message):
   python3 tools/gen_jp_font.py
@@ -22,7 +22,7 @@ OUT_PATH = ROOT / "src" / "jp_font.h"
 SIZE = 12
 ASCENT = 11          # baseline position: rows 0-11 are kept (12 rows)
 ROWS = 12
-EXTRA_CHARS = "0123456789 !"
+EXTRA_CHARS = "0123456789 !-."
 
 
 def collect_chars():
@@ -44,6 +44,8 @@ def render(font, ch):
         if any(img.getpixel((x, y)) for x in range(width)):
             print(f"warning: '{ch}' has pixels below row {ROWS - 1} (cut off)")
             break
+    if ch != " " and not any(img.getpixel((x, y)) for x in range(width) for y in range(ROWS)):
+        print(f"warning: '{ch}' is not in the font (will be blank)")
     rows = []
     for y in range(ROWS):
         bits = 0
