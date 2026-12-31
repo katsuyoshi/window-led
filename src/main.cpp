@@ -60,7 +60,7 @@
 #define NEWYEAR_TEST 0
 
 // ---- Web preview ----
-// Open http://xmas-led.local/ in the same WiFi to watch the display.
+// Open http://window-led.local/ in the same WiFi to watch the display.
 // Preview modes started from the page return to normal after this many minutes.
 #define PREVIEW_MINUTES 10
 
@@ -78,30 +78,8 @@
 // 1st, 2nd, 3rd and 4th panel counted from the microcontroller
 const int PANEL_CHAIN_ORDER[NUM_PANELS] = {3, 2, 1, 0};  // BR -> BL -> TR -> TL
 
-// How an 8x8 (low-res) theme image is shown on the 16x16 display
-// 0: Scale 2x (one big image across all 4 panels)
-// 1: Tile (same 8x8 image on each panel)
-#define DISPLAY_MODE 0
-
-// Virtual 8x8 frame buffer for low-res themes (none at the moment).
-// High-res themes (Christmas, New Year) draw directly into canvas[] (display.h).
-#define VIRTUAL_W   8
-#define VIRTUAL_H   8
-#define NUM_VIRTUAL (VIRTUAL_W * VIRTUAL_H)
-CRGB leds[NUM_VIRTUAL];
-
 // Physical LED buffer sent to the panels
 CRGB physLeds[NUM_LEDS];
-
-// Convert virtual 8x8 coordinates to index in leds[] (used by themes)
-int XY(int x, int y) {
-  return y * VIRTUAL_W + x;
-}
-
-// Clear the virtual frame buffer (themes call this instead of FastLED.clear())
-void clearMatrix() {
-  fill_solid(leds, NUM_VIRTUAL, CRGB::Black);
-}
 
 // Convert 16x16 physical coordinates to LED index in the chain
 // Each panel: linear row-major (no zigzag), same as the single-panel version
@@ -122,22 +100,6 @@ int physicalXY(int x, int y) {
   ly = PANEL_SIZE - 1 - ly;
 #endif
   return panel * PANEL_SIZE * PANEL_SIZE + ly * PANEL_SIZE + lx;
-}
-
-// Expand the virtual 8x8 image onto the 16x16 canvas
-void scaleLowResToCanvas() {
-  for (int y = 0; y < MATRIX_H; y++) {
-    for (int x = 0; x < MATRIX_W; x++) {
-#if DISPLAY_MODE == 0
-      int vx = x * VIRTUAL_W / MATRIX_W;
-      int vy = y * VIRTUAL_H / MATRIX_H;
-#else
-      int vx = x % VIRTUAL_W;
-      int vy = y % VIRTUAL_H;
-#endif
-      canvas[y * MATRIX_W + x] = leds[XY(vx, vy)];
-    }
-  }
 }
 
 // Copy the 16x16 canvas to the physical LED chain
@@ -199,8 +161,8 @@ const unsigned long SLEEP_GRACE_PERIOD = 5 * 60 * 1000; // 5 minutes after boot
 
 // Theme table - add new themes here
 const Theme themes[] = {
-  {"Christmas", runChristmasAnimation, CHRISTMAS_SCENE_COUNT, true},
-  {"New Year",  runNewYearAnimation,   NEWYEAR_SCENE_COUNT,   true}
+  {"Christmas", runChristmasAnimation, CHRISTMAS_SCENE_COUNT},
+  {"New Year",  runNewYearAnimation,   NEWYEAR_SCENE_COUNT}
 };
 const int themeCount = sizeof(themes) / sizeof(Theme);
 
@@ -635,9 +597,6 @@ void loop() {
     sceneDone = runWeatherScene();
   } else {
     sceneDone = theme.runAnimation(currentMode);
-    if (!theme.hiRes) {
-      scaleLowResToCanvas();
-    }
   }
 
   renderToPanels();

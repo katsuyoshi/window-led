@@ -11,7 +11,7 @@ static const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0d12">
-<title>LED プレビュー</title>
+<title>window-led</title>
 <style>
   :root {
     --bg: #0b0d12; --panel: #151922; --line: #252b38;
