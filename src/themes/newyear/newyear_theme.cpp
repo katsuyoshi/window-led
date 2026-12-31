@@ -46,6 +46,7 @@ static bool getNow(struct tm& t) {
 
 void newYearSetTest(int mode) {
   testMode = mode;
+  simStart = 0;   // mode 6: restart the simulated clock from 23:58:50
 }
 
 // Periods of this theme
@@ -1103,42 +1104,61 @@ static void drawCelebration() {
 // ============================================================
 typedef bool (*SceneFunc)();
 
+struct SceneEntry {
+  SceneFunc func;
+  const char* id;   // shown in the web preview (see web_page.h)
+};
+
 // Scene order for each period - add / remove / reorder scenes here
-static const SceneFunc WINTER_SCENES[] = {   // Dec 26 - Dec 30, and after matsu-no-uchi
-  sceneMessage,
-  sceneKamakura,
-  christmasSceneSnowman,
-  sceneVillage,
-  christmasSceneCrystal,
+static const SceneEntry WINTER_SCENES[] = {   // Dec 26 - Dec 30, and after matsu-no-uchi
+  {sceneMessage, "message"},
+  {sceneKamakura, "kamakura"},
+  {christmasSceneSnowman, "snowman"},
+  {sceneVillage, "village"},
+  {christmasSceneCrystal, "crystal"},
 };
-static const SceneFunc YEAR_END_SCENES[] = {   // Dec 31 until JOYA_START_HOUR
-  sceneMessage,
-  sceneKadomatsu,
-  sceneSoba,
-  sceneKagamiMochi,
+static const SceneEntry YEAR_END_SCENES[] = {   // Dec 31 until JOYA_START_HOUR
+  {sceneMessage, "message"},
+  {sceneKadomatsu, "kadomatsu"},
+  {sceneSoba, "soba"},
+  {sceneKagamiMochi, "kagami"},
 };
-static const SceneFunc NEW_YEARS_EVE_SCENES[] = {   // Dec 31 from JOYA_START_HOUR
-  sceneMessage,
-  sceneBell,
-  sceneSoba,
-  sceneKadomatsu,
-  sceneBell,
-  sceneKagamiMochi,
+static const SceneEntry NEW_YEARS_EVE_SCENES[] = {   // Dec 31 from JOYA_START_HOUR
+  {sceneMessage, "message"},
+  {sceneBell, "bell"},
+  {sceneSoba, "soba"},
+  {sceneKadomatsu, "kadomatsu"},
+  {sceneBell, "bell"},
+  {sceneKagamiMochi, "kagami"},
 };
-static const SceneFunc NEW_YEAR_SCENES[] = {   // Jan 1 - MATSUNOUCHI_LAST_DAY
-  sceneSunrise,
-  sceneMessage,
-  sceneFireworks,
-  sceneKadomatsu,
-  sceneKagamiMochi,
-  sceneKite,
-  sceneEto,
-  sceneDaruma,
+static const SceneEntry NEW_YEAR_SCENES[] = {   // Jan 1 - MATSUNOUCHI_LAST_DAY
+  {sceneSunrise, "sunrise"},
+  {sceneMessage, "message"},
+  {sceneFireworks, "fireworks"},
+  {sceneKadomatsu, "kadomatsu"},
+  {sceneKagamiMochi, "kagami"},
+  {sceneKite, "kite"},
+  {sceneEto, "eto"},
+  {sceneDaruma, "daruma"},
 };
 static const int WINTER_COUNT = sizeof(WINTER_SCENES) / sizeof(WINTER_SCENES[0]);
 static const int YEAR_END_COUNT = sizeof(YEAR_END_SCENES) / sizeof(YEAR_END_SCENES[0]);
 static const int NEW_YEARS_EVE_COUNT = sizeof(NEW_YEARS_EVE_SCENES) / sizeof(NEW_YEARS_EVE_SCENES[0]);
 static const int NEW_YEAR_COUNT = sizeof(NEW_YEAR_SCENES) / sizeof(NEW_YEAR_SCENES[0]);
+
+static const char* currentSceneId = "";
+static int currentPeriodValue = PERIOD_NEW_YEAR;
+
+const char* newYearSceneId() { return currentSceneId; }
+
+const char* newYearPeriodId() {
+  switch (currentPeriodValue) {
+    case PERIOD_WINTER: return "winter";
+    case PERIOD_EVE:    return "eve";
+    case PERIOD_JOYA:   return "joya";
+    default:            return "newyear";
+  }
+}
 
 bool runNewYearAnimation(int mode) {
   (void)mode;   // scenes are chosen here by date
@@ -1149,8 +1169,8 @@ bool runNewYearAnimation(int mode) {
   struct tm t;
   int special = specialMode(&t);
   if (special != SPECIAL_NONE) {
-    if (special == SPECIAL_COUNTDOWN) drawCountdown(t);
-    else drawCelebration();
+    if (special == SPECIAL_COUNTDOWN) { drawCountdown(t); currentSceneId = "countdown"; }
+    else { drawCelebration(); currentSceneId = "celebration"; }
     wasSpecial = true;
     return false;   // stays until the special time is over
   }
@@ -1160,7 +1180,7 @@ bool runNewYearAnimation(int mode) {
     return true;
   }
 
-  int period = currentPeriod();
+  int period = currentPeriodValue = currentPeriod();
   if (period != lastPeriod) {
     if (lastPeriod >= 0 && animationStep > 0) {   // the date changed: restart the list
       lastPeriod = period;
@@ -1172,14 +1192,15 @@ bool runNewYearAnimation(int mode) {
     sceneIndex = 0;
   }
 
-  const SceneFunc* scenes = NEW_YEAR_SCENES;
+  const SceneEntry* scenes = NEW_YEAR_SCENES;
   int count = NEW_YEAR_COUNT;
   if (period == PERIOD_WINTER)    { scenes = WINTER_SCENES;        count = WINTER_COUNT; }
   else if (period == PERIOD_EVE)  { scenes = YEAR_END_SCENES;      count = YEAR_END_COUNT; }
   else if (period == PERIOD_JOYA) { scenes = NEW_YEARS_EVE_SCENES; count = NEW_YEARS_EVE_COUNT; }
   if (sceneIndex >= count) sceneIndex = 0;
 
-  bool done = scenes[sceneIndex]();
+  currentSceneId = scenes[sceneIndex].id;
+  bool done = scenes[sceneIndex].func();
   if (done) sceneIndex = (sceneIndex + 1) % count;
   return done;
 }

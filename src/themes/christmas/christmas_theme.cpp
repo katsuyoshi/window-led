@@ -770,6 +770,18 @@ static const SceneFunc SCENES[] = {
 static_assert(sizeof(SCENES) / sizeof(SCENES[0]) == CHRISTMAS_SCENE_COUNT,
               "Update CHRISTMAS_SCENE_COUNT in christmas_theme.h");
 
+// Scene ids in the same order as SCENES[] (shown in the web preview)
+static const char* SCENE_IDS[] = {
+  "tree", "message", "bells", "sleigh", "candles", "snowman", "reindeer", "crystal", "present",
+};
+static_assert(sizeof(SCENE_IDS) / sizeof(SCENE_IDS[0]) == CHRISTMAS_SCENE_COUNT,
+              "Update SCENE_IDS");
+
+const char* christmasSceneId(int mode) {
+  if (mode < 0 || mode >= CHRISTMAS_SCENE_COUNT) return "";
+  return SCENE_IDS[mode];
+}
+
 bool runChristmasAnimation(int mode) {
   if (mode < 0 || mode >= CHRISTMAS_SCENE_COUNT) return true;
   return SCENES[mode]();

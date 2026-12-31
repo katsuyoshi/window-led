@@ -5,9 +5,16 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-// WiFi credentials
+// WiFi credentials (one network)
 const char* WIFI_SSID = "your_wifi_ssid";
 const char* WIFI_PASSWORD = "your_wifi_password";
+
+// Several networks (optional): the one with the strongest signal is used.
+// When WIFI_NETWORKS is defined, WIFI_SSID / WIFI_PASSWORD above are ignored.
+// #define WIFI_NETWORKS { \
+//   {"your_wifi_ssid",   "your_wifi_password"}, \
+//   {"second_wifi_ssid", "second_wifi_password"}, \
+// }
 
 // NTP server settings
 const char* NTP_SERVER = "pool.ntp.org";

@@ -31,6 +31,10 @@ bool runNewYearAnimation(int mode);
 //             6 New Year's Eve run-through (simulated clock from Dec 31 23:58:50)
 void newYearSetTest(int mode);
 
+// Current scene / period ids (for the web preview)
+const char* newYearSceneId();
+const char* newYearPeriodId();   // "winter", "eve", "joya", "newyear"
+
 // true during the countdown / celebration (main skips the weather scene)
 bool newYearSpecialActive();
 

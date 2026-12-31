@@ -28,4 +28,8 @@ void weatherSetDemo(bool on);
 // Uses the global animationStep; returns true when the scene has finished.
 bool runWeatherScene();
 
+// Current data (for the web preview). freeze: 0 none, 1 caution, 2 warning.
+// Returns false when no data has been fetched yet.
+bool weatherGetCurrent(float& temp, float& minTemp, int& code, int& freeze);
+
 #endif

@@ -471,3 +471,13 @@ bool runWeatherScene() {
   }
   return t >= (unsigned long)WARN_FRAMES;
 }
+
+// Current data for the web preview. Returns false when there is no data.
+bool weatherGetCurrent(float& temp, float& minTemp, int& code, int& freeze) {
+  if (!weather.valid) return false;
+  temp = weather.temp;
+  minTemp = weather.minTemp;
+  code = weather.code;
+  freeze = freezeLevel(weather);
+  return true;
+}

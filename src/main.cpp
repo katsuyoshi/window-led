@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <FastLED.h>
 #include <WiFi.h>
+#include <WiFiMulti.h>
 #include <time.h>
 #include <driver/gpio.h>
 #include "config.h"
@@ -10,6 +11,7 @@
 #include "themes/christmas/christmas_theme.h"
 #include "themes/newyear/newyear_theme.h"
 #include "weather/weather.h"
+#include "web/web_preview.h"
 
 #define LED_PIN     2
 #define BRIGHTNESS  80
@@ -56,6 +58,11 @@
 //     then countdown -> fireworks at 0:00 -> New Year scenes from 0:03
 //     (press reset to watch it again)
 #define NEWYEAR_TEST 0
+
+// ---- Web preview ----
+// Open http://xmas-led.local/ in the same WiFi to watch the display.
+// Preview modes started from the page return to normal after this many minutes.
+#define PREVIEW_MINUTES 10
 
 // ---- Panel layout ----
 // 4 x 8x8 panels in a 2x2 arrangement (size defined in display.h). Positions:
@@ -204,23 +211,61 @@ int currentTheme = (FORCE_THEME >= 0) ? FORCE_THEME : 0;  // 0=Christmas, 1=NewY
 float sunriseTime = 7.0;  // Default 7:00 AM
 float sunsetTime = 17.0;  // Default 5:00 PM
 
-void connectWiFi() {
-  Serial.print("Connecting to WiFi");
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+// Preview mode started from the web page (0 = normal)
+//   1 winter, 2 New Year's Eve, 3 countdown, 4 celebration, 5 New Year,
+//   6 New Year's Eve run-through, 7 Christmas, 8 weather
+int previewMode = 0;
+unsigned long previewStart = 0;
+const int PREVIEW_MODE_COUNT = 9;
+// New Year check mode (newYearSetTest) used by preview modes 1-6
+const int PREVIEW_NEWYEAR_TEST[7] = {0, 5, 1, 3, 4, 2, 6};
 
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-    delay(500);
-    Serial.print(".");
-    attempts++;
+// Theme for today's date (or the fixed theme from the settings)
+int themeForToday() {
+#if NEWYEAR_TEST
+  return 1;
+#elif FORCE_THEME >= 0
+  return FORCE_THEME;
+#else
+  struct tm t;
+  if (!timeSynced || !getLocalTime(&t, 100)) return currentTheme;
+  int month = t.tm_mon + 1, day = t.tm_mday;
+  // Christmas: Nov 1 - Dec 25 / New Year: Dec 26 - and other months
+  return (month == 11 || (month == 12 && day <= 25)) ? 0 : 1;
+#endif
+}
+
+// WiFi networks from config.h. With WIFI_NETWORKS, the strongest one is used.
+struct WifiNetwork { const char* ssid; const char* password; };
+#ifdef WIFI_NETWORKS
+const WifiNetwork wifiNetworks[] = WIFI_NETWORKS;
+#else
+const WifiNetwork wifiNetworks[] = {{WIFI_SSID, WIFI_PASSWORD}};
+#endif
+WiFiMulti wifiMulti;
+unsigned long lastWifiRetry = 0;
+const unsigned long WIFI_RETRY_INTERVAL = 60 * 1000;   // reconnect check every minute
+
+void connectWiFi() {
+  static bool networksAdded = false;
+  if (!networksAdded) {
+    WiFi.mode(WIFI_STA);
+    for (const WifiNetwork& n : wifiNetworks) wifiMulti.addAP(n.ssid, n.password);
+    networksAdded = true;
   }
 
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("\nWiFi connected");
+  // Scans, then connects to the known network with the strongest signal
+  Serial.println("Connecting to WiFi (strongest known network)...");
+  if (wifiMulti.run(15000) == WL_CONNECTED) {
+    Serial.print("WiFi connected: ");
+    Serial.print(WiFi.SSID());
+    Serial.print("  signal ");
+    Serial.print(WiFi.RSSI());
+    Serial.println(" dBm");
     Serial.print("IP address: ");
     Serial.println(WiFi.localIP());
   } else {
-    Serial.println("\nWiFi connection failed");
+    Serial.println("WiFi connection failed");
   }
 }
 
@@ -248,6 +293,12 @@ void checkAndSleepIfDaytime() {
   // Test mode: never sleep
   return;
 #endif
+
+  // Keep the display on while a preview is running
+  if (previewMode != 0) {
+    Serial.println("Preview running, skipping sleep check");
+    return;
+  }
 
   // Skip sleep check if within grace period after boot
   unsigned long timeSinceBoot = millis() - bootTime;
@@ -357,17 +408,89 @@ void syncNTP() {
 
 #if FORCE_THEME < 0 && !NEWYEAR_TEST
     // Set theme based on date
-    if (month == 11 || (month == 12 && day <= 25)) {
-      currentTheme = 0; // Christmas: Nov 1 - Dec 25
-    } else {
-      currentTheme = 1; // New Year: Dec 26 - and other months
-    }
+    if (previewMode == 0) currentTheme = themeForToday();
 
     Serial.print("Auto-selected theme based on date: ");
     Serial.println(themes[currentTheme].name);
 #endif
   } else {
     Serial.println("Failed to get time from NTP");
+  }
+}
+
+// ---- Web preview ----
+// Switch to a preview mode (called from the web page). Returns false for an unknown mode.
+bool applyPreview(int mode) {
+  if (mode < 0 || mode >= PREVIEW_MODE_COUNT) return false;
+  previewMode = mode;
+  previewStart = millis();
+
+  // Start the new content from the beginning
+  animationStep = 0;
+  currentMode = 0;
+  showingWeather = false;
+  scenesSinceWeather = 0;
+  weatherSetDemo(WEATHER_DEMO || WEATHER_TEST);
+  newYearSetTest(NEWYEAR_TEST);
+
+  if (mode == 0) {
+    currentTheme = themeForToday();
+  } else if (mode <= 6) {
+    currentTheme = 1;
+    newYearSetTest(PREVIEW_NEWYEAR_TEST[mode]);
+  } else if (mode == 7) {
+    currentTheme = 0;
+  } else if (mode == 8) {
+    weatherSetDemo(true);   // all weather types with sample data
+  }
+  Serial.print("Preview mode: ");
+  Serial.println(mode);
+  return true;
+}
+
+static void hoursToText(float hours, char* buf, size_t size) {
+  int minutes = (int)(hours * 60 + 0.5f);
+  snprintf(buf, size, "%02d:%02d", minutes / 60 % 24, minutes % 60);
+}
+
+// Current state for the web page
+void buildStatus(JsonDocument& doc) {
+  struct tm t;
+  if (timeSynced && getLocalTime(&t, 50)) {
+    char buf[24];
+    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &t);
+    doc["time"] = buf;
+  }
+  doc["theme"] = (currentTheme == 0) ? "christmas" : "newyear";
+  if (currentTheme == 1) doc["period"] = newYearPeriodId();
+  if (showingWeather) doc["scene"] = "weather";
+  else doc["scene"] = (currentTheme == 0) ? christmasSceneId(currentMode) : newYearSceneId();
+
+  doc["preview"] = previewMode;
+  if (previewMode != 0) {
+    long left = (long)PREVIEW_MINUTES * 60 - (long)((millis() - previewStart) / 1000);
+    doc["previewLeft"] = left > 0 ? left : 0;
+  }
+
+  char sunrise[6], sunset[6];
+  hoursToText(sunriseTime, sunrise, sizeof(sunrise));
+  hoursToText(sunsetTime, sunset, sizeof(sunset));
+  doc["sunrise"] = sunrise;
+  doc["sunset"] = sunset;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    doc["wifi"] = WiFi.SSID();
+    doc["rssi"] = WiFi.RSSI();
+  }
+
+  float temp, minTemp;
+  int code, freeze;
+  if (weatherGetCurrent(temp, minTemp, code, freeze)) {
+    JsonObject w = doc["weather"].to<JsonObject>();
+    w["temp"] = temp;
+    w["min"] = minTemp;
+    w["code"] = code;
+    w["freeze"] = freeze;
   }
 }
 
@@ -422,6 +545,10 @@ void setup() {
   Serial.print("Using Theme: ");
   Serial.println(themes[currentTheme].name);
 
+  if (WiFi.status() == WL_CONNECTED) {
+    webInit(buildStatus, applyPreview);
+  }
+
   // Check if we should sleep (daytime)
   checkAndSleepIfDaytime();
 
@@ -446,6 +573,23 @@ void loop() {
     Serial.print("WiFi: ");
     Serial.println(WiFi.status() == WL_CONNECTED ? "connected" : "disconnected");
     checkAndSleepIfDaytime();
+  }
+
+  // WiFi lost: reconnect, choosing the strongest network again
+  if (WiFi.status() != WL_CONNECTED && millis() - lastWifiRetry > WIFI_RETRY_INTERVAL) {
+    lastWifiRetry = millis();
+    connectWiFi();
+  }
+
+  // Web preview: answer requests, start the server after a late WiFi connection
+  if (!webStarted() && WiFi.status() == WL_CONNECTED) {
+    webInit(buildStatus, applyPreview);
+  }
+  webLoop();
+
+  // Return to normal after the preview time
+  if (previewMode != 0 && millis() - previewStart > (unsigned long)PREVIEW_MINUTES * 60000UL) {
+    applyPreview(0);
   }
 
   // If the clock was never set (WiFi failed at boot), keep retrying
@@ -477,6 +621,7 @@ void loop() {
   // Weather check mode: only the weather scene, with sample data
   showingWeather = true;
 #endif
+  if (previewMode == 8) showingWeather = true;   // weather preview
 
   // New Year's Eve countdown / celebration: never hide it behind the weather
   if (currentTheme == 1 && newYearSpecialActive()) {
@@ -508,7 +653,8 @@ void loop() {
       currentMode = (currentMode + 1) % theme.modeCount;
       scenesSinceWeather++;
 #if WEATHER_ENABLED
-      if (scenesSinceWeather >= WEATHER_EVERY_N_SCENES && weatherAvailable() && !NEWYEAR_TEST) {
+      if (scenesSinceWeather >= WEATHER_EVERY_N_SCENES && weatherAvailable() &&
+          !NEWYEAR_TEST && previewMode == 0) {
         showingWeather = true;
         scenesSinceWeather = 0;
       }
