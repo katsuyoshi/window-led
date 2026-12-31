@@ -20,4 +20,8 @@
 // Theme interface - draw one frame; returns true when the scene is finished
 bool runChristmasAnimation(int mode);
 
+// Winter scenes (not Christmas-specific), also used by the New Year theme
+bool christmasSceneSnowman();
+bool christmasSceneCrystal();
+
 #endif

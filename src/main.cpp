@@ -45,6 +45,18 @@
 //  1: Always New Year
 #define FORCE_THEME -1
 
+// New Year check mode (shows the New Year theme only, never sleeps, no weather)
+//  0: Off (normal)
+//  1: New Year's Eve scenes (Dec 31, including the bell from 22:00)
+//  2: New Year scenes (Jan 1 - 7)
+//  3: Countdown (as if it were Dec 31 23:59, repeats every minute)
+//  4: Celebration fireworks (as if it were Jan 1 00:00)
+//  5: Winter scenes (Dec 26-30, and from Jan 8)
+//  6: Run-through as on the real night: the clock starts at Dec 31 23:58:50,
+//     then countdown -> fireworks at 0:00 -> New Year scenes from 0:03
+//     (press reset to watch it again)
+#define NEWYEAR_TEST 0
+
 // ---- Panel layout ----
 // 4 x 8x8 panels in a 2x2 arrangement (size defined in display.h). Positions:
 //   [0: top-left   ] [1: top-right   ]
@@ -64,8 +76,8 @@ const int PANEL_CHAIN_ORDER[NUM_PANELS] = {3, 2, 1, 0};  // BR -> BL -> TR -> TL
 // 1: Tile (same 8x8 image on each panel)
 #define DISPLAY_MODE 0
 
-// Virtual 8x8 frame buffer that low-res themes (New Year) draw into.
-// High-res themes (Christmas) draw directly into canvas[] (display.h).
+// Virtual 8x8 frame buffer for low-res themes (none at the moment).
+// High-res themes (Christmas, New Year) draw directly into canvas[] (display.h).
 #define VIRTUAL_W   8
 #define VIRTUAL_H   8
 #define NUM_VIRTUAL (VIRTUAL_W * VIRTUAL_H)
@@ -181,7 +193,7 @@ const unsigned long SLEEP_GRACE_PERIOD = 5 * 60 * 1000; // 5 minutes after boot
 // Theme table - add new themes here
 const Theme themes[] = {
   {"Christmas", runChristmasAnimation, CHRISTMAS_SCENE_COUNT, true},
-  {"New Year",  runNewYearAnimation,   3,                     false}
+  {"New Year",  runNewYearAnimation,   NEWYEAR_SCENE_COUNT,   true}
 };
 const int themeCount = sizeof(themes) / sizeof(Theme);
 
@@ -232,7 +244,7 @@ void turnOffAllLeds() {
 }
 
 void checkAndSleepIfDaytime() {
-#if ALWAYS_ON || WEATHER_TEST
+#if ALWAYS_ON || WEATHER_TEST || NEWYEAR_TEST
   // Test mode: never sleep
   return;
 #endif
@@ -343,7 +355,7 @@ void syncNTP() {
     Serial.print("Sunset: ");
     Serial.println(sunsetStr);
 
-#if FORCE_THEME < 0
+#if FORCE_THEME < 0 && !NEWYEAR_TEST
     // Set theme based on date
     if (month == 11 || (month == 12 && day <= 25)) {
       currentTheme = 0; // Christmas: Nov 1 - Dec 25
@@ -386,6 +398,12 @@ void setup() {
 
 #if WEATHER_DEMO || WEATHER_TEST
   weatherSetDemo(true);
+#endif
+#if NEWYEAR_TEST
+  currentTheme = 1;
+  newYearSetTest(NEWYEAR_TEST);
+  Serial.print("NEWYEAR_TEST mode ");
+  Serial.println(NEWYEAR_TEST);
 #endif
 
   // Connect to WiFi and sync time
@@ -460,6 +478,11 @@ void loop() {
   showingWeather = true;
 #endif
 
+  // New Year's Eve countdown / celebration: never hide it behind the weather
+  if (currentTheme == 1 && newYearSpecialActive()) {
+    showingWeather = false;
+  }
+
   // Draw one frame of the current scene
   const Theme& theme = themes[currentTheme];
   bool sceneDone;
@@ -485,7 +508,7 @@ void loop() {
       currentMode = (currentMode + 1) % theme.modeCount;
       scenesSinceWeather++;
 #if WEATHER_ENABLED
-      if (scenesSinceWeather >= WEATHER_EVERY_N_SCENES && weatherAvailable()) {
+      if (scenesSinceWeather >= WEATHER_EVERY_N_SCENES && weatherAvailable() && !NEWYEAR_TEST) {
         showingWeather = true;
         scenesSinceWeather = 0;
       }
